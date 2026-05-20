@@ -157,45 +157,111 @@ export class MerkleLog {
   }
 
   /**
-   * Generates a standard consistency proof based on the MTC Proposal.
-   * Provides the minimal set of nodes required for a Verifier to mathematically
-   * bridge an older trusted tree state to the current tree state.
+   * Generates a Subtree Consistency Proof as defined in the MTC Draft.
    *
-   * @param oldSize - The number of leaves present in the previously trusted tree state.
-   * @returns An array of MerkleNodes representing the consistency proof.
+   * @param start - The starting leaf index of the target subtree.
+   * @param end - The ending leaf index (exclusive) of the target subtree.
+   * @returns An array of MerkleNodes representing the mathematical proof.
    */
-  public getConsistencyProof(oldSize: number): MerkleNode[] {
-    const m = oldSize;
+  public getSubtreeProof(start: number, end: number): MerkleNode[] {
     const n = this.leaves.length;
-
-    if (m === 0 || m >= n) return [];
-
-    const proof: MerkleNode[] = [];
-    let index = m - 1;
-    const isPowerOfTwo = (m & (m - 1)) === 0;
-
-    for (let i = 0; i < this.levels.length - 1; i++) {
-      const level = this.levels[i];
-      const isRightChild = index % 2 === 1;
-
-      if (isRightChild) {
-        if (!isPowerOfTwo) {
-          proof.push(level[index - 1]);
-        }
-      } else {
-        if (!isPowerOfTwo && ((m >> i) & 1) === 1) {
-          proof.push(level[index]);
-        }
-
-        const siblingIndex = index + 1;
-        if (siblingIndex < level.length) {
-          proof.push(level[siblingIndex]);
-        }
-      }
-
-      index = Math.floor(index / 2);
+    if (start < 0 || end > n || start >= end) {
+      throw new Error("Invalid subtree boundaries.");
     }
 
-    return proof;
+    // No proof needed for the entire log
+    if (start === 0 && end === n) return [];
+
+    return this.subtreeSubproof(start, end, 0, n, true);
+  }
+
+  /** Recursive core of the MTC SUBTREE_PROOF algorithm. */
+  private subtreeSubproof(
+    targetStart: number,
+    targetEnd: number,
+    treeStart: number,
+    treeEnd: number,
+    b: boolean,
+  ): MerkleNode[] {
+    // Base case: target matches current tree
+    if (targetStart === treeStart && targetEnd === treeEnd) {
+      if (b) return []; // Verifier knows this hash
+      return [this.getExactNode(treeStart, treeEnd)];
+    }
+
+    const n = treeEnd - treeStart;
+    const k = this.largestPowerOfTwoSmallerThan(n);
+    const split = treeStart + k;
+
+    // Target entirely on the left
+    if (targetEnd <= split) {
+      const leftProof = this.subtreeSubproof(
+        targetStart,
+        targetEnd,
+        treeStart,
+        split,
+        b,
+      );
+      const rightNode = this.getExactNode(split, treeEnd);
+      return [...leftProof, rightNode];
+    }
+
+    // Target entirely on the right
+    if (split <= targetStart) {
+      const rightProof = this.subtreeSubproof(
+        targetStart,
+        targetEnd,
+        split,
+        treeEnd,
+        b,
+      );
+      const leftNode = this.getExactNode(treeStart, split);
+      return [...rightProof, leftNode];
+    }
+
+    if (targetStart !== treeStart) {
+      throw new Error(
+        `Cannot generate a single proof for an unaligned floating batch [${targetStart}, ${targetEnd}).`,
+      );
+    }
+
+    const rightProof = this.subtreeSubproof(
+      split,
+      targetEnd,
+      split,
+      treeEnd,
+      false,
+    );
+    const leftNode = this.getExactNode(treeStart, split);
+
+    return [...rightProof, leftNode];
+  }
+
+  /** Returns the largest power of 2 strictly smaller than n. */
+  private largestPowerOfTwoSmallerThan(n: number): number {
+    if (n <= 1) throw new Error("n must be > 1");
+    return Math.pow(2, Math.floor(Math.log2(n - 1)));
+  }
+
+  /** Finds the node representing the exact interval [start, end], equivalent to MTH(D[start:end]). */
+  private getExactNode(start: number, end: number): MerkleNode {
+    const totalLeaves = this.leaves.length;
+
+    for (let l = 0; l < this.levels.length; l++) {
+      const level = this.levels[l];
+
+      const expectedIndex = Math.floor(start / Math.pow(2, l));
+
+      const nodeStart = expectedIndex * Math.pow(2, l);
+      const nodeEnd = Math.min(nodeStart + Math.pow(2, l), totalLeaves);
+
+      if (nodeStart === start && nodeEnd === end) {
+        return level[expectedIndex];
+      }
+    }
+
+    throw new Error(
+      `Sub-root representing interval [${start}, ${end}] not found. Check alignment.`,
+    );
   }
 }
